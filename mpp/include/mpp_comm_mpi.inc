@@ -30,7 +30,10 @@
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
   !> @brief Initialize the @ref mpp_mod module. Must be called before any usage.
   subroutine mpp_init_f08( flags, localcomm, test_level, alt_input_nml_path )
-  !$ use omp_lib
+  !$ use omp_lib, only: omp_get_num_devices, omp_set_default_device
+#ifdef _OPENACC
+  use openacc, only: acc_get_device_type, acc_get_num_devices
+#endif
   integer, optional, intent(in) :: flags !< Flags for debug output, can be MPP_VERBOSE or MPP_DEBUG
   type(mpi_comm), optional, intent(in) :: localcomm !< MPI communicator to use. Only relevant if MPI has already
                                                !! been initialized by an external call to mpi_init.
@@ -41,6 +44,7 @@
   logical                       :: opened, existed
   integer                       :: io_status
   integer                       :: t_level
+  integer                       :: num_devices !< Number of accelerator devices this PE can use
 
   if( module_is_initialized )return
 
@@ -66,8 +70,17 @@
   ! because we use both do-concurrent and openmp
   ! if you remove either, the code will run multiple
   ! ranks on a _single_ GPU. Be careful out there!
-  !$ call omp_set_default_device(pe)
-  !$acc set device_num(pe)
+  ! The PEs are dealt round-robin to the devices, because a device number that is
+  ! not less than the number of devices is not a valid device in either standard.
+  ! There are no devices if the code runs on the host only.
+  !$ num_devices = omp_get_num_devices()
+  !$ if (num_devices > 0) call omp_set_default_device(mod(pe, num_devices))
+#ifdef _OPENACC
+  num_devices = acc_get_num_devices(acc_get_device_type())
+  if (num_devices > 0) then
+    !$acc set device_num(mod(pe, num_devices))
+  endif
+#endif
 
   module_is_initialized = .TRUE.
   if (present(test_level)) then
