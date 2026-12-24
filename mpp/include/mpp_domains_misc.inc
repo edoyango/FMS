@@ -1998,6 +1998,12 @@ end subroutine init_nonblock_type
 #define MPP_RESET_GROUP_UPDATE_FIELD_3D_V_ mpp_reset_group_update_field_r8_3dv
 #undef MPP_RESET_GROUP_UPDATE_FIELD_4D_V_
 #define MPP_RESET_GROUP_UPDATE_FIELD_4D_V_ mpp_reset_group_update_field_r8_4dv
+#undef MPP_GROUP_PACK_DEVICE_
+#define MPP_GROUP_PACK_DEVICE_ mpp_group_pack_device_r8
+#undef MPP_GROUP_UNPACK_DEVICE_
+#define MPP_GROUP_UNPACK_DEVICE_ mpp_group_unpack_device_r8
+#undef MPP_GROUP_FOLD_DEVICE_
+#define MPP_GROUP_FOLD_DEVICE_ mpp_group_fold_device_r8
 #include <mpp_group_update.fh>
 
 #undef MPP_TYPE_
@@ -2034,4 +2040,10 @@ end subroutine init_nonblock_type
 #define MPP_RESET_GROUP_UPDATE_FIELD_3D_V_ mpp_reset_group_update_field_r4_3dv
 #undef MPP_RESET_GROUP_UPDATE_FIELD_4D_V_
 #define MPP_RESET_GROUP_UPDATE_FIELD_4D_V_ mpp_reset_group_update_field_r4_4dv
+#undef MPP_GROUP_PACK_DEVICE_
+#define MPP_GROUP_PACK_DEVICE_ mpp_group_pack_device_r4
+#undef MPP_GROUP_UNPACK_DEVICE_
+#define MPP_GROUP_UNPACK_DEVICE_ mpp_group_unpack_device_r4
+#undef MPP_GROUP_FOLD_DEVICE_
+#define MPP_GROUP_FOLD_DEVICE_ mpp_group_fold_device_r4
 #include <mpp_group_update.fh>

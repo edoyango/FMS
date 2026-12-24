@@ -661,6 +661,11 @@ module mpp_domains_mod
   logical              :: mosaic_defined = .false.
   integer              :: mpp_domains_stack_size=0
   integer              :: mpp_domains_stack_hwm=0
+  logical              :: mpp_domains_stack_on_device = .false. !< mpp_domains_stack is mapped to the
+                                                                 !! OpenMP target device
+  !> corrections that the fold kernel of the group update applies along the north fold
+  integer, parameter   :: GROUP_FOLD_POLE = 1, GROUP_FOLD_WEST_BGRID = 2, GROUP_FOLD_WEST_CGRID = 3, &
+                          GROUP_FOLD_EAST_BGRID = 4, GROUP_FOLD_EAST_CGRID = 5
   type(domain1D),save  :: NULL_DOMAIN1D
   type(domain2D),save  :: NULL_DOMAIN2D
   type(domainUG),save  :: NULL_DOMAINUG

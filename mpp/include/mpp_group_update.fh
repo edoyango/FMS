@@ -425,6 +425,7 @@ end subroutine MPP_CREATE_GROUP_UPDATE_4D_V_
 
 
 subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
+  !$ use omp_lib, only: omp_get_num_devices
   type(mpp_group_update_type), intent(inout) :: group
   type(domain2D),              intent(inout) :: domain
   MPP_TYPE_,                   intent(in)    :: d_type
@@ -436,10 +437,10 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
   integer   :: msgsize
   integer   :: from_pe, to_pe, buffer_pos, pos, idx
   integer   :: ksize, is, ie, js, je
-  integer   :: n, l, m, i, j, k, buffer_start_pos, ni, nj, nk
+  integer   :: n, l, m, i, j, k, ke, buffer_start_pos, ni, nj, nk, nlev
   integer   :: shift, gridtype, midpoint
   integer   :: npack, nunpack, rotation, isd
-  logical   :: use_device_ptr
+  logical   :: use_device_ptr, negate
 
   MPP_TYPE_ :: buffer(mpp_domains_stack_size)
   MPP_TYPE_ :: field (group%is_s:group%ie_s,group%js_s:group%je_s, group%ksize_s)
@@ -455,8 +456,12 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
   nlist   = size(domain%list(:))
   gridtype = group%gridtype
 
+  ! The update runs on the target device if the caller says that the fields are there and
+  ! there is a device. Otherwise the fields are on the host, and the host loops run.
   use_device_ptr = .false.
-  if (present(omp_offload)) use_device_ptr = omp_offload
+  !$ if (present(omp_offload)) then
+  !$   use_device_ptr = omp_offload .and. omp_get_num_devices() > 0
+  !$ endif
 
   !--- ksize_s must equal ksize_v
   if(nvector > 0 .AND. nscalar > 0) then
@@ -486,16 +491,19 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
 
   !---pre-post receive.
   call mpp_clock_begin(group_recv_clock)
-#ifdef __NVCOMPILER_OPENMP_GPU
-  !$omp target enter data map(alloc: buffer) if(use_device_ptr)
-#endif
+  ! The device kernels and the device-aware sends and receives find the buffer in this mapping.
+  ! It is the stack itself that is mapped, not the alias of it that this routine uses.
+  if (use_device_ptr .and. .not. mpp_domains_stack_on_device) then
+     !$omp target enter data map(alloc: mpp_domains_stack)
+     mpp_domains_stack_on_device = .true.
+  endif
   do m = 1, nrecv
      msgsize = group%recv_size(m)
      from_pe = group%from_pe(m)
      if( msgsize .GT. 0 )then
         buffer_pos = group%buffer_pos_recv(m)
         call mpp_recv( buffer(buffer_pos+1), glen=msgsize, from_pe=from_pe, block=.false., &
-             tag=COMM_TAG_1, omp_offload=omp_offload)
+             tag=COMM_TAG_1, omp_offload=use_device_ptr)
      end if
   end do
 
@@ -508,18 +516,11 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
   call mpp_clock_begin(group_pack_clock)
   !pack the data
   buffer_start_pos = 0
-  ! below switch runs OpenMP offloaded packing if ompoffload is .true. and compiled with
-  ! OpenMP offload support. Otherwise, run OpenMP CPU by undefining GPU macro if defined
+  ! pack on the OpenMP target device if use_device_ptr is .true., and on the host otherwise
   if (use_device_ptr) then
-#include <group_update_pack.inc>
+#include <group_update_pack_device.inc>
   else
-#ifdef __NVCOMPILER_OPENMP_GPU
-#undef __NVCOMPILER_OPENMP_GPU
 #include <group_update_pack.inc>
-#define __NVCOMPILER_OPENMP_GPU
-#else
-#include <group_update_pack.inc>
-#endif
   endif
   call mpp_clock_end(group_pack_clock)
 
@@ -529,7 +530,7 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
      if( msgsize .GT. 0 )then
         buffer_pos = group%buffer_pos_send(n)
         to_pe = group%to_pe(n)
-        call mpp_send( buffer(buffer_pos+1), plen=msgsize, to_pe=to_pe, tag=COMM_TAG_1, omp_offload=omp_offload)
+        call mpp_send( buffer(buffer_pos+1), plen=msgsize, to_pe=to_pe, tag=COMM_TAG_1, omp_offload=use_device_ptr)
      endif
   enddo
   call mpp_clock_end(group_send_clock)
@@ -543,24 +544,16 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
   !---unpack the buffer
   nunpack = group%nunpack
   call mpp_clock_begin(group_unpk_clock)
-  ! below switch runs OpenMP offloaded unpacking if ompoffload is .true. and compiled with
-  ! OpenMP offload support. Otherwise, run OpenMP CPU by undefining GPU macro if defined
+  ! unpack on the OpenMP target device if use_device_ptr is .true., and on the host otherwise
   if (use_device_ptr) then
-#include <group_update_unpack.inc>
+#include <group_update_unpack_device.inc>
   else
-#ifdef __NVCOMPILER_OPENMP_GPU
-#undef __NVCOMPILER_OPENMP_GPU
 #include <group_update_unpack.inc>
-#define __NVCOMPILER_OPENMP_GPU
-  !$omp target exit data map(release: buffer) if(use_device_ptr)
-#else
-#include <group_update_unpack.inc>
-#endif
   endif
   call mpp_clock_end(group_unpk_clock)
 
   ! ---northern boundary fold
-  ! below omp offload loops have maps excluded as gcc doesn't support cray pointers in maps
+  ! the device versions of the loops below are in the fold kernel
   shift = 0
   if(domain%symmetry) shift = 1
   if( nvector >0 .AND. BTEST(domain%fold,NORTH) .AND. (.NOT.BTEST(flags_v,SCALAR_BIT)) )then
@@ -579,12 +572,10 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
                     ptr_fieldx = group%addrs_x(l)
                     ptr_fieldy = group%addrs_y(l)
                     if (use_device_ptr) then
-                       !$omp target teams distribute parallel do default(shared) &
-                       !$omp   shared(ksize, ptr_fieldx, ptr_fieldy)
-                       do k = 1,ksize
-                          fieldx(i,j,k) = 0.
-                          fieldy(i,j,k) = 0.
-                       end do
+                       call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_POLE, &
+                                                   fieldx, group%is_x, group%ie_x, group%js_x, group%je_x, &
+                                                   fieldy, group%is_y, group%ie_y, group%js_y, group%je_y, &
+                                                   ksize, i, i, j)
                     else
                        do k = 1,ksize
                           fieldx(i,j,k) = 0.
@@ -616,14 +607,10 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
                     ptr_fieldx = group%addrs_x(l)
                     ptr_fieldy = group%addrs_y(l)
                     if (use_device_ptr) then
-                       !$omp target teams distribute parallel do collapse(2) default(shared) &
-                       !$omp   shared(ksize, isd, is, ptr_fieldx, ptr_fieldy)
-                       do k = 1,ksize
-                          do i = isd,is-1
-                             fieldx(i,j,k) = fieldx(2*is-i,j,k)
-                             fieldy(i,j,k) = fieldy(2*is-i,j,k)
-                          end do
-                       end do
+                       call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_WEST_BGRID, &
+                                                   fieldx, group%is_x, group%ie_x, group%js_x, group%je_x, &
+                                                   fieldy, group%is_y, group%ie_y, group%js_y, group%je_y, &
+                                                   ksize, isd, is, j)
                     else
                        do k = 1,ksize
                           do i = isd,is-1
@@ -643,13 +630,10 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
                  do l=1,nvector
                     ptr_fieldy = group%addrs_y(l)
                     if (use_device_ptr) then
-                       !$omp target teams distribute parallel do collapse(2) default(shared) &
-                       !$omp   shared(ksize, isd, is, ptr_fieldy)
-                       do k = 1,ksize
-                          do i = isd,is-1
-                             fieldy(i,j,k) = fieldy(2*is-i-1,j,k)
-                          end do
-                       end do
+                       call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_WEST_CGRID, &
+                                                   fieldx, group%is_x, group%ie_x, group%js_x, group%je_x, &
+                                                   fieldy, group%is_y, group%ie_y, group%js_y, group%je_y, &
+                                                   ksize, isd, is, j)
                     else
                        do k = 1,ksize
                           do i = isd,is-1
@@ -674,14 +658,10 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
                  ptr_fieldx = group%addrs_x(l)
                  ptr_fieldy = group%addrs_y(l)
                  if (use_device_ptr) then
-                    !$omp target teams distribute parallel do collapse(2) default(shared) &
-                    !$omp   shared(ksize, is, ie, ptr_fieldx, ptr_fieldy)
-                    do k = 1,ksize
-                       do i = is,ie
-                          fieldx(i,j,k) = -fieldx(i,j,k)
-                          fieldy(i,j,k) = -fieldy(i,j,k)
-                       end do
-                    end do
+                    call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_EAST_BGRID, &
+                                                fieldx, group%is_x, group%ie_x, group%js_x, group%je_x, &
+                                                fieldy, group%is_y, group%ie_y, group%js_y, group%je_y, &
+                                                ksize, is, ie, j)
                  else
                     do k = 1,ksize
                        do i = is,ie
@@ -695,13 +675,10 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
               do l=1,nvector
                  ptr_fieldy = group%addrs_y(l)
                  if (use_device_ptr) then
-                    !$omp target teams distribute parallel do collapse(2) default(shared) &
-                    !$omp   shared(ksize, is, ie, ptr_fieldy)
-                    do k = 1,ksize
-                       do i = is, ie
-                          fieldy(i,j,k) = -fieldy(i,j,k)
-                       end do
-                    end do
+                    call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_EAST_CGRID, &
+                                                fieldx, group%is_x, group%ie_x, group%js_x, group%je_x, &
+                                                fieldy, group%is_y, group%ie_y, group%js_y, group%je_y, &
+                                                ksize, is, ie, j)
                  else
                     do k = 1,ksize
                        do i = is, ie
@@ -738,8 +715,8 @@ subroutine MPP_START_GROUP_UPDATE_(group, domain, d_type, reuse_buffer)
   integer   :: msgsize, npack, rotation
   integer   :: from_pe, to_pe, buffer_pos, pos, idx
   integer   :: ksize, is, ie, js, je
-  integer   :: n, l, m, i, j, k, buffer_start_pos, ni, nj, nk
-  logical   :: reuse_buf_pos
+  integer   :: n, l, m, i, j, k, ke, buffer_start_pos, ni, nj, nk, nlev
+  logical   :: reuse_buf_pos, negate
   logical, parameter :: use_device_ptr = .false. ! placeholder
   character(len=8)            :: text
 
@@ -817,18 +794,11 @@ subroutine MPP_START_GROUP_UPDATE_(group, domain, d_type, reuse_buffer)
   call mpp_clock_begin(nonblock_group_pack_clock)
   npack = group%npack
   buffer_start_pos = group%buffer_start_pos
-  ! below switch runs OpenMP offloaded packing if ompoffload is .true. and compiled with
-  ! OpenMP offload support. Otherwise, run OpenMP CPU by undefining GPU macro if defined
+  ! pack on the OpenMP target device if use_device_ptr is .true., and on the host otherwise
   if (use_device_ptr) then
-#include <group_update_pack.inc>
+#include <group_update_pack_device.inc>
   else
-#ifdef __NVCOMPILER_OPENMP_GPU
-#undef __NVCOMPILER_OPENMP_GPU
 #include <group_update_pack.inc>
-#define __NVCOMPILER_OPENMP_GPU
-#else
-#include <group_update_pack.inc>
-#endif
   endif
   call mpp_clock_end(nonblock_group_pack_clock)
 
@@ -852,10 +822,10 @@ subroutine MPP_COMPLETE_GROUP_UPDATE_(group, domain, d_type)
   MPP_TYPE_,                   intent(in)    :: d_type
 
   integer   :: nsend, nrecv, nscalar, nvector
-  integer   :: k, buffer_pos, pos, m, n, l, idx
+  integer   :: k, ke, buffer_pos, pos, m, n, l, idx
   integer   :: is, ie, js, je, ksize, i, j
   integer   :: shift, gridtype, midpoint, flags_v
-  integer   :: nunpack, rotation, buffer_start_pos, ni, nj, nk, isd
+  integer   :: nunpack, rotation, buffer_start_pos, ni, nj, nk, nlev, isd
   logical   :: recv_y(8)
   logical, parameter :: use_device_ptr = .false. ! placeholder
   MPP_TYPE_ :: buffer(size(mpp_domains_stack_nonblock(:)))
@@ -898,19 +868,11 @@ subroutine MPP_COMPLETE_GROUP_UPDATE_(group, domain, d_type)
 
   call mpp_clock_begin(nonblock_group_unpk_clock)
   buffer_start_pos = group%buffer_start_pos
-  ! below switch runs OpenMP offloaded unpacking if ompoffload is .true. and compiled with
-  ! OpenMP offload support. Otherwise, run OpenMP CPU by undefining GPU macro if defined
+  ! unpack on the OpenMP target device if use_device_ptr is .true., and on the host otherwise
   if (use_device_ptr) then
-#include <group_update_unpack.inc>
+#include <group_update_unpack_device.inc>
   else
-#ifdef __NVCOMPILER_OPENMP_GPU
-#undef __NVCOMPILER_OPENMP_GPU
 #include <group_update_unpack.inc>
-#define __NVCOMPILER_OPENMP_GPU
-  !$omp target exit data map(release: buffer) if(use_device_ptr)
-#else
-#include <group_update_unpack.inc>
-#endif
   endif
   call mpp_clock_end(nonblock_group_unpk_clock)
 
@@ -1142,3 +1104,7 @@ subroutine MPP_RESET_GROUP_UPDATE_FIELD_4D_V_(group, fieldx, fieldy)
 
 end subroutine MPP_RESET_GROUP_UPDATE_FIELD_4D_V_
 !> @}
+
+
+! The loops of the group update that run on the OpenMP target device.
+#include <mpp_group_update_kernels.fh>

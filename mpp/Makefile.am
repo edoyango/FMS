@@ -42,6 +42,9 @@ libmpp_la_SOURCES = \
   gfdl_nompi_f08.F90 \
   include/group_update_pack.inc \
   include/group_update_unpack.inc \
+  include/group_update_pack_device.inc \
+  include/group_update_unpack_device.inc \
+  include/mpp_group_update_kernels.fh \
   include/mpp_alltoall_mpi.fh \
   include/mpp_alltoall_nocomm.fh \
   include/mpp_chksum.fh \
@@ -191,6 +194,9 @@ mpp_domains_mod.$(FC_MODEXT): \
   include/mpp_group_update.fh \
   include/group_update_pack.inc \
   include/group_update_unpack.inc \
+  include/group_update_pack_device.inc \
+  include/group_update_unpack_device.inc \
+  include/mpp_group_update_kernels.fh \
   include/mpp_update_domains2D.fh \
   include/mpp_update_domains2D_ad.fh \
   include/mpp_update_domains2D_nonblock.fh \

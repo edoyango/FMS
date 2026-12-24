@@ -1,0 +1,239 @@
+!***********************************************************************
+!*                             Apache License 2.0
+!*
+!* This file is part of the GFDL Flexible Modeling System (FMS).
+!*
+!* Licensed under the Apache License, Version 2.0 (the "License");
+!* you may not use this file except in compliance with the License.
+!* You may obtain a copy of the License at
+!*
+!*     http://www.apache.org/licenses/LICENSE-2.0
+!*
+!* FMS is distributed in the hope that it will be useful, but WITHOUT
+!* WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied;
+!* without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+!* PARTICULAR PURPOSE. See the License for the specific language
+!* governing permissions and limitations under the License.
+!***********************************************************************
+!> @file
+!> @brief Loops of the group update that run on the OpenMP target device: packing, unpacking and
+!! the north fold corrections of one field.
+!!
+!! The field and the message buffer are dummy arguments here. The callers alias them with
+!! pointers, and no compiler supports every kind of pointer in an OpenMP target region:
+!! some reject Cray pointees there and others mishandle Fortran pointers. A dummy argument is
+!! an ordinary array to all of them.
+!!
+!! The kernels expect the fields and the buffer to be mapped already. Without OpenMP they are
+!! ordinary loops. The loops that the host runs are in group_update_pack.inc,
+!! group_update_unpack.inc and mpp_group_update.fh.
+!!
+!! The scalar arguments are passed by value. The callers pass the index variables of the host
+!! loops, and a store through a Cray pointee may change any variable whose address has been
+!! passed on: the host loops would have to read their indices again after every store.
+
+!> Copy a segment of a field into the message buffer.
+!! The loop order follows the rotation between the tiles of the sender and the receiver.
+subroutine MPP_GROUP_PACK_DEVICE_(buffer, field, isd, ied, jsd, jed, nz, is, ie, js, je, ks, ke, pos, &
+                                  rotation, negate)
+  integer,   value         :: isd, ied, jsd, jed, nz    !< index bounds of field
+  MPP_TYPE_, intent(inout) :: buffer(*)                 !< message buffer
+  MPP_TYPE_, intent(in)    :: field(isd:ied,jsd:jed,nz) !< field to pack
+  integer,   value         :: is, ie, js, je, ks, ke    !< index bounds of the segment
+  integer,   value         :: pos                       !< the segment is packed after buffer(pos)
+  integer,   value         :: rotation                  !< ZERO, MINUS_NINETY, NINETY or ONE_HUNDRED_EIGHTY
+  logical,   value         :: negate                    !< pack -field rather than field
+
+  integer :: i, j, k, idx, ni, nj
+
+  ni = ie-is+1 ; nj = je-js+1
+
+  select case( rotation )
+  case( ZERO )
+     if( negate ) then
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do j = js, je
+              do i = is, ie
+                 idx = pos + (k-ks)*nj*ni + (j-js)*ni + (i-is) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do j = js, je
+              do i = is, ie
+                 idx = pos + (k-ks)*nj*ni + (j-js)*ni + (i-is) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  case( MINUS_NINETY )
+     if( negate ) then
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do i = is, ie
+              do j = je, js, -1
+                 idx = pos + (k-ks)*nj*ni + (i-is)*nj + (je-j) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do i = is, ie
+              do j = je, js, -1
+                 idx = pos + (k-ks)*nj*ni + (i-is)*nj + (je-j) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  case( NINETY )
+     if( negate ) then
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do i = ie, is, -1
+              do j = js, je
+                 idx = pos + (k-ks)*nj*ni + (ie-i)*nj + (j-js) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do i = ie, is, -1
+              do j = js, je
+                 idx = pos + (k-ks)*nj*ni + (ie-i)*nj + (j-js) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  case( ONE_HUNDRED_EIGHTY )
+     if( negate ) then
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do j = je, js, -1
+              do i = ie, is, -1
+                 idx = pos + (k-ks)*nj*ni + (je-j)*ni + (ie-i) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+        do k = ks, ke
+           do j = je, js, -1
+              do i = ie, is, -1
+                 idx = pos + (k-ks)*nj*ni + (je-j)*ni + (ie-i) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  end select
+
+end subroutine MPP_GROUP_PACK_DEVICE_
+
+!> Copy a segment of the message buffer into a field.
+subroutine MPP_GROUP_UNPACK_DEVICE_(buffer, field, isd, ied, jsd, jed, nz, is, ie, js, je, ks, ke, pos)
+  integer,   value         :: isd, ied, jsd, jed, nz    !< index bounds of field
+  MPP_TYPE_, intent(in)    :: buffer(*)                 !< message buffer
+  MPP_TYPE_, intent(inout) :: field(isd:ied,jsd:jed,nz) !< field to unpack into
+  integer,   value         :: is, ie, js, je, ks, ke    !< index bounds of the segment
+  integer,   value         :: pos                       !< the segment is stored after buffer(pos)
+
+  integer :: i, j, k, idx, ni, nj
+
+  ni = ie-is+1 ; nj = je-js+1
+
+  !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+  !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+  !$omp   map(to: buffer(pos+1:pos+(ke-ks+1)*nj*ni)) map(from: field(is:ie,js:je,ks:ke))
+  do k = ks, ke
+     do j = js, je
+        do i = is, ie
+           idx = pos + (k-ks)*nj*ni + (j-js)*ni + (i-is) + 1
+           field(i,j,k) = buffer(idx)
+        end do
+     end do
+  end do
+
+end subroutine MPP_GROUP_UNPACK_DEVICE_
+
+!> Correct the row of a vector field that lies on the north fold.
+subroutine MPP_GROUP_FOLD_DEVICE_(correction, fieldx, isx, iex, jsx, jex, fieldy, isy, iey, jsy, jey, nz, i1, i2, j)
+  integer,   value         :: correction                 !< one of the GROUP_FOLD_* parameters
+  integer,   value         :: isx, iex, jsx, jex         !< index bounds of fieldx
+  integer,   value         :: isy, iey, jsy, jey         !< index bounds of fieldy
+  integer,   value         :: nz                         !< number of levels of both fields
+  MPP_TYPE_, intent(inout) :: fieldx(isx:iex,jsx:jex,nz) !< x-component
+  MPP_TYPE_, intent(inout) :: fieldy(isy:iey,jsy:jey,nz) !< y-component
+  integer,   value         :: i1, i2                     !< points i1:i2 of the row are corrected, except
+                                                         !! at the west edge, where it is i1:i2-1
+  integer,   value         :: j                          !< the row on the fold
+
+  integer :: i, k
+
+  select case( correction )
+  case( GROUP_FOLD_POLE )         ! B-grid: both components vanish at the pole point i1
+     !$omp target teams distribute parallel do default(shared) private(k) shared(nz,i1,j)
+     do k = 1, nz
+        fieldx(i1,j,k) = 0.
+        fieldy(i1,j,k) = 0.
+     end do
+  case( GROUP_FOLD_WEST_BGRID )   ! halo points west of i2 take the values of their mirror images
+     !$omp target teams distribute parallel do collapse(2) default(shared) private(i,k) shared(nz,i1,i2,j)
+     do k = 1, nz
+        do i = i1, i2-1
+           fieldx(i,j,k) = fieldx(2*i2-i,j,k)
+           fieldy(i,j,k) = fieldy(2*i2-i,j,k)
+        end do
+     end do
+  case( GROUP_FOLD_WEST_CGRID )
+     !$omp target teams distribute parallel do collapse(2) default(shared) private(i,k) shared(nz,i1,i2,j)
+     do k = 1, nz
+        do i = i1, i2-1
+           fieldy(i,j,k) = fieldy(2*i2-i-1,j,k)
+        end do
+     end do
+  case( GROUP_FOLD_EAST_BGRID )   ! halo points east of the global domain change sign
+     !$omp target teams distribute parallel do collapse(2) default(shared) private(i,k) shared(nz,i1,i2,j)
+     do k = 1, nz
+        do i = i1, i2
+           fieldx(i,j,k) = -fieldx(i,j,k)
+           fieldy(i,j,k) = -fieldy(i,j,k)
+        end do
+     end do
+  case( GROUP_FOLD_EAST_CGRID )
+     !$omp target teams distribute parallel do collapse(2) default(shared) private(i,k) shared(nz,i1,i2,j)
+     do k = 1, nz
+        do i = i1, i2
+           fieldy(i,j,k) = -fieldy(i,j,k)
+        end do
+     end do
+  end select
+
+end subroutine MPP_GROUP_FOLD_DEVICE_
