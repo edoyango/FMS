@@ -667,6 +667,10 @@ module mpp_domains_mod
   logical              :: mosaic_defined = .false.
   integer              :: mpp_domains_stack_size=0
   integer              :: mpp_domains_stack_hwm=0
+  logical              :: mpp_domains_stack_on_device = .false. !< mpp_domains_stack is mapped to the
+                                                                 !! OpenMP target device
+  !> corrections that the fold kernel of the group update applies along the north fold
+  integer, parameter   :: GROUP_FOLD_ZERO = 1, GROUP_FOLD_NEGATE = 2, GROUP_FOLD_FLIP = 3
   type(domain1D),save  :: NULL_DOMAIN1D
   type(domain2D),save  :: NULL_DOMAIN2D
   type(domainUG),save  :: NULL_DOMAINUG
@@ -746,12 +750,12 @@ module mpp_domains_mod
   logical           :: debug_message_passing = .false. !<  Will check the consistency on the boundary between
                                                        !! processor/tile when updating domain for symmetric domain and
                                                        !! check the consistency on the north folded edge.
-  integer           :: nthread_control_loop = 8 !< Determine the loop order for packing and unpacking.
-                                                !! When number of threads is greater than nthread_control_loop,
-                                                !! the k-loop will be moved outside and combined with number
-                                                !! of pack and unpack. When the number of threads is
-                                                !! less than or equal to nthread_control_loop, the k-loop
-                                                !! is moved inside, but still outside, of j,i loop.
+  integer           :: nthread_control_loop = 8 !< Determine how a group update shares packing and unpacking
+                                                !! among threads. When the number of threads is greater than
+                                                !! nthread_control_loop, the levels of each pack and unpack
+                                                !! segment are divided among the threads. When the number of
+                                                !! threads is less than or equal to nthread_control_loop,
+                                                !! one thread packs or unpacks all the levels of a segment.
   logical           :: efp_sum_overflow_check = .false. !< If .true., always do overflow_check
                                                         !! when doing EFP bitwise mpp_global_sum.
   logical           :: use_alltoallw = .false.

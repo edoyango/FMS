@@ -1,0 +1,244 @@
+!***********************************************************************
+!*                             Apache License 2.0
+!*
+!* This file is part of the GFDL Flexible Modeling System (FMS).
+!*
+!* Licensed under the Apache License, Version 2.0 (the "License");
+!* you may not use this file except in compliance with the License.
+!* You may obtain a copy of the License at
+!*
+!*     http://www.apache.org/licenses/LICENSE-2.0
+!*
+!* FMS is distributed in the hope that it will be useful, but WITHOUT
+!* WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied;
+!* without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+!* PARTICULAR PURPOSE. See the License for the specific language
+!* governing permissions and limitations under the License.
+!***********************************************************************
+!> @file
+!> @brief Loops of the group update: packing, unpacking and the north fold corrections of one field.
+!!
+!! The field and the message buffer are dummy arguments here. The callers alias them with
+!! pointers, and no compiler supports every kind of pointer in an OpenMP target region:
+!! some reject Cray pointees there and others mishandle Fortran pointers. A dummy argument is
+!! an ordinary array to all of them.
+!!
+!! mpp_group_update.fh includes this file twice for each kind of real. Without
+!! GROUP_KERNELS_ON_DEVICE_ the kernels have no OpenMP directives and run on the host, where
+!! the caller may call them from a parallel region. With it they run on the default target
+!! device. The device kernels expect the fields and the buffer to be mapped already.
+!!
+!! On the host most of the time goes into rows that are as short as the halo is wide, so the
+!! kernels must copy a short row cheaply. That is why field and buffer have the TARGET
+!! attribute: without it gfortran knows that they are distinct, and replaces the copy of each
+!! row by a call to memcpy. The scalar arguments are passed by value.
+
+!> Copy a segment of a field into the message buffer.
+!! The loop order follows the rotation between the tiles of the sender and the receiver.
+subroutine GROUP_PACK_KERNEL_(buffer, field, isd, ied, jsd, jed, nz, is, ie, js, je, ks, ke, pos, &
+                              rotation, negate)
+  integer,   value                 :: isd, ied, jsd, jed, nz    !< index bounds of field
+  MPP_TYPE_, intent(inout), target :: buffer(*)                 !< message buffer
+  MPP_TYPE_, intent(in),    target :: field(isd:ied,jsd:jed,nz) !< field to pack
+  integer,   value                 :: is, ie, js, je, ks, ke    !< index bounds of the part to pack
+  integer,   value                 :: pos                       !< it is packed after buffer(pos)
+  integer,   value                 :: rotation                  !< ZERO, MINUS_NINETY, NINETY or
+                                                                !! ONE_HUNDRED_EIGHTY
+  logical,   value                 :: negate                    !< pack -field rather than field
+
+  integer :: i, j, k, idx, ni, nj
+
+  ni = ie-is+1 ; nj = je-js+1
+
+  select case( rotation )
+  case( ZERO )
+     if( negate ) then
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do j = js, je
+              do i = is, ie
+                 idx = pos + (k-ks)*nj*ni + (j-js)*ni + (i-is) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do j = js, je
+              do i = is, ie
+                 idx = pos + (k-ks)*nj*ni + (j-js)*ni + (i-is) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  case( MINUS_NINETY )
+     if( negate ) then
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do i = is, ie
+              do j = je, js, -1
+                 idx = pos + (k-ks)*nj*ni + (i-is)*nj + (je-j) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do i = is, ie
+              do j = je, js, -1
+                 idx = pos + (k-ks)*nj*ni + (i-is)*nj + (je-j) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  case( NINETY )
+     if( negate ) then
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do i = ie, is, -1
+              do j = js, je
+                 idx = pos + (k-ks)*nj*ni + (ie-i)*nj + (j-js) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do i = ie, is, -1
+              do j = js, je
+                 idx = pos + (k-ks)*nj*ni + (ie-i)*nj + (j-js) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  case( ONE_HUNDRED_EIGHTY )
+     if( negate ) then
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do j = je, js, -1
+              do i = ie, is, -1
+                 idx = pos + (k-ks)*nj*ni + (je-j)*ni + (ie-i) + 1
+                 buffer(idx) = -field(i,j,k)
+              end do
+           end do
+        end do
+     else
+#ifdef GROUP_KERNELS_ON_DEVICE_
+        !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+        !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+        !$omp   map(to: field(is:ie,js:je,ks:ke)) map(from: buffer(pos+1:pos+(ke-ks+1)*nj*ni))
+#endif
+        do k = ks, ke
+           do j = je, js, -1
+              do i = ie, is, -1
+                 idx = pos + (k-ks)*nj*ni + (je-j)*ni + (ie-i) + 1
+                 buffer(idx) = field(i,j,k)
+              end do
+           end do
+        end do
+     end if
+  end select
+
+end subroutine GROUP_PACK_KERNEL_
+
+!> Copy a segment of the message buffer into a field.
+subroutine GROUP_UNPACK_KERNEL_(buffer, field, isd, ied, jsd, jed, nz, is, ie, js, je, ks, ke, pos)
+  integer,   value                 :: isd, ied, jsd, jed, nz    !< index bounds of field
+  MPP_TYPE_, intent(in),    target :: buffer(*)                 !< message buffer
+  MPP_TYPE_, intent(inout), target :: field(isd:ied,jsd:jed,nz) !< field to unpack into
+  integer,   value                 :: is, ie, js, je, ks, ke    !< index bounds of the part to unpack
+  integer,   value                 :: pos                       !< it is stored after buffer(pos)
+
+  integer :: i, j, k, idx, ni, nj
+
+  ni = ie-is+1 ; nj = je-js+1
+
+#ifdef GROUP_KERNELS_ON_DEVICE_
+  !$omp target teams distribute parallel do collapse(3) default(shared) private(i,j,k,idx) &
+  !$omp   shared(ks,ke,js,je,is,ie,pos,nj,ni) &
+  !$omp   map(to: buffer(pos+1:pos+(ke-ks+1)*nj*ni)) map(from: field(is:ie,js:je,ks:ke))
+#endif
+  do k = ks, ke
+     do j = js, je
+        do i = is, ie
+           idx = pos + (k-ks)*nj*ni + (j-js)*ni + (i-is) + 1
+           field(i,j,k) = buffer(idx)
+        end do
+     end do
+  end do
+
+end subroutine GROUP_UNPACK_KERNEL_
+
+#ifdef GROUP_KERNELS_ON_DEVICE_
+!> Correct the row of a vector component that lies on the north fold.
+!! The host loops are in the routines that call this, so the kernel exists for the device only.
+subroutine GROUP_FOLD_KERNEL_(correction, field, isd, ied, jsd, jed, nz, i1, i2, j, offset)
+  integer,   value         :: correction                !< one of the GROUP_FOLD_* parameters
+  integer,   value         :: isd, ied, jsd, jed, nz    !< index bounds of field
+  MPP_TYPE_, intent(inout) :: field(isd:ied,jsd:jed,nz) !< component to correct
+  integer,   value         :: i1, i2                    !< points i1:i2 of the row are corrected
+  integer,   value         :: j                         !< the row on the fold
+  integer,   value         :: offset                    !< point i is the mirror image of offset-i
+
+  integer :: i, k
+
+  select case( correction )
+  case( GROUP_FOLD_ZERO )
+     !$omp target teams distribute parallel do collapse(2) default(shared) private(i,k) shared(nz,i1,i2,j)
+     do k = 1, nz
+        do i = i1, i2
+           field(i,j,k) = 0.
+        end do
+     end do
+  case( GROUP_FOLD_NEGATE )
+     !$omp target teams distribute parallel do collapse(2) default(shared) private(i,k) shared(nz,i1,i2,j)
+     do k = 1, nz
+        do i = i1, i2
+           field(i,j,k) = -field(i,j,k)
+        end do
+     end do
+  case( GROUP_FOLD_FLIP )
+     !$omp target teams distribute parallel do collapse(2) default(shared) private(i,k) shared(nz,i1,i2,j,offset)
+     do k = 1, nz
+        do i = i1, i2
+           field(i,j,k) = field(offset-i,j,k)
+        end do
+     end do
+  end select
+
+end subroutine GROUP_FOLD_KERNEL_
+#endif

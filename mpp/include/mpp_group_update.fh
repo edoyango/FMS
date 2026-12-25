@@ -366,6 +366,7 @@ end subroutine MPP_CREATE_GROUP_UPDATE_V_
 
 
 subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
+  !$ use omp_lib, only: omp_get_num_devices
   type(mpp_group_update_type), intent(inout) :: group
   type(domain2D),              intent(inout) :: domain
   MPP_TYPE_,                   intent(in)    :: d_type
@@ -383,14 +384,18 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
   logical   :: use_device_ptr
   type(c_ptr) :: stack_cptr !< Workaround for GFortran bug
 
-  MPP_TYPE_, pointer :: buffer(:)
+  MPP_TYPE_, pointer, contiguous :: buffer(:)
 
   nscalar = group%nscalar
   nvector = group%nvector
   gridtype = group%gridtype
 
+  ! The update runs on the target device if the caller says that the fields are there and
+  ! there is a device. Otherwise the fields are on the host, and the host kernels run.
   use_device_ptr = .false.
-  if (present(omp_offload)) use_device_ptr = omp_offload
+  !$ if (present(omp_offload)) then
+  !$   use_device_ptr = omp_offload .and. omp_get_num_devices() > 0
+  !$ endif
 
   if(nvector.eq.0 .and. nscalar.eq.0) then
      call mpp_error(FATAL, "MPP_DO_GROUP_UPDATE: nscalar and nvector are both 0")
@@ -411,16 +416,19 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
 
   !---pre-post receive.
   call mpp_clock_begin(group_recv_clock)
-#ifdef __NVCOMPILER_OPENMP_GPU
-  !$omp target enter data map(alloc: buffer) if(use_device_ptr)
-#endif
+  ! The device kernels and the device-aware sends and receives find the buffer in this mapping.
+  ! It is the stack itself that is mapped, not the pointer to it that this routine uses.
+  if (use_device_ptr .and. .not. mpp_domains_stack_on_device) then
+     !$omp target enter data map(alloc: mpp_domains_stack)
+     mpp_domains_stack_on_device = .true.
+  endif
   do m = 1, nrecv
      msgsize = group%recv_size(m)
      from_pe = group%from_pe(m)
      if( msgsize .GT. 0 )then
         buffer_pos = group%buffer_pos_recv(m)
         call mpp_recv( buffer(buffer_pos+1), glen=msgsize, from_pe=from_pe, block=.false., &
-             tag=COMM_TAG_1, omp_offload=omp_offload)
+             tag=COMM_TAG_1, omp_offload=use_device_ptr)
      end if
   end do
 
@@ -440,7 +448,7 @@ subroutine MPP_DO_GROUP_UPDATE_(group, domain, d_type, omp_offload)
      if( msgsize .GT. 0 )then
         buffer_pos = group%buffer_pos_send(n)
         to_pe = group%to_pe(n)
-        call mpp_send( buffer(buffer_pos+1), plen=msgsize, to_pe=to_pe, tag=COMM_TAG_1, omp_offload=omp_offload)
+        call mpp_send( buffer(buffer_pos+1), plen=msgsize, to_pe=to_pe, tag=COMM_TAG_1, omp_offload=use_device_ptr)
      endif
   enddo
   call mpp_clock_end(group_send_clock)
@@ -555,7 +563,7 @@ subroutine MPP_START_GROUP_UPDATE_(group, domain, d_type, reuse_buffer)
   character(len=8)            :: text
   type(c_ptr) :: stack_cptr !< Workaround for GFortran bug
 
-  MPP_TYPE_, pointer :: buffer(:)
+  MPP_TYPE_, pointer, contiguous :: buffer(:)
 
   nscalar = group%nscalar
   nvector = group%nvector
@@ -646,7 +654,7 @@ subroutine MPP_COMPLETE_GROUP_UPDATE_(group, domain, d_type)
   logical, parameter :: use_device_ptr = .false. ! placeholder
   type(c_ptr) :: stack_cptr !< Workaround for GFortran bug
 
-  MPP_TYPE_, pointer :: buffer(:)
+  MPP_TYPE_, pointer, contiguous :: buffer(:)
 
   gridtype = group%gridtype
   flags_v = group%flags_v
@@ -817,6 +825,7 @@ subroutine SET_ZERO_  (group, field_type, i0, j0, use_device_ptr)
   logical, intent(in) :: use_device_ptr
 
   integer, allocatable, dimension(:) :: lb, ub
+  MPP_TYPE_, pointer, contiguous :: field(:,:,:)
   MPP_TYPE_, pointer :: field2d(:,:)
   MPP_TYPE_, pointer :: field3d(:,:,:)
   MPP_TYPE_, pointer :: field4d(:,:,:,:)
@@ -826,6 +835,15 @@ subroutine SET_ZERO_  (group, field_type, i0, j0, use_device_ptr)
   integer :: ix, iy !< Indices of the domain-decomposed dimensions
   integer :: l, i1, i2, i3, i4
   integer :: is0, js0
+
+  if (use_device_ptr) then
+    do l=1,group%nvector
+      call MPP_GROUP_FIELD_(group, field_type, l, field)
+      call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_ZERO, field, lbound(field,1), ubound(field,1), &
+                                  lbound(field,2), ubound(field,2), group%ksize, i0, i0, j0, 0)
+    end do
+    return
+  endif
 
   ix = group%ix_v
   iy = group%iy_v
@@ -871,55 +889,20 @@ subroutine SET_ZERO_  (group, field_type, i0, j0, use_device_ptr)
     lb(iy) = j0 - js0 + 1
     ub(iy) = j0 - js0 + 1
 
-    if (use_device_ptr) then
-      select case(nd)
-        case (2)
-          !$omp target teams distribute parallel do default(shared) &
-          !$omp   shared(lb,ub)
-          do i2=lb(2),ub(2)
-            do i1=lb(1),ub(1)
-              field2d(i1, i2) = zero_
-            end do
-          end do
-        case (3)
-          !$omp target teams distribute parallel do default(shared) &
-          !$omp   shared(lb,ub)
-          do i3=lb(3),ub(3)
-            do i2=lb(2),ub(2)
-              do i1=lb(1),ub(1)
-                field3d(i1, i2, i3) = zero_
-              end do
-            end do
-          end do
-        case (4)
-          !$omp target teams distribute parallel do default(shared) &
-          !$omp   shared(lb,ub)
-          do i4=lb(4),ub(4)
-            do i3=lb(3),ub(3)
-              do i2=lb(2),ub(2)
-                do i1=lb(1),ub(1)
-                  field4d(i1, i2, i3, i4) = zero_
-                end do
-              end do
-            end do
-          end do
-      end select
-    else
-      select case(nd)
-        case (2)
-          do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2))
-            field2d(i1, i2) = zero_
-          end do
-        case (3)
-          do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3))
-            field3d(i1, i2, i3) = zero_
-          end do
-        case (4)
-          do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3), i4=lb(4):ub(4))
-            field4d(i1, i2, i3, i4) = zero_
-          end do
-      end select
-    endif
+    select case(nd)
+      case (2)
+        do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2))
+          field2d(i1, i2) = zero_
+        end do
+      case (3)
+        do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3))
+          field3d(i1, i2, i3) = zero_
+        end do
+      case (4)
+        do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3), i4=lb(4):ub(4))
+          field4d(i1, i2, i3, i4) = zero_
+        end do
+    end select
   enddo
 end subroutine SET_ZERO_
 
@@ -931,6 +914,7 @@ subroutine NEGATE_HALO_  (group, field_type, j0, is, ie, use_device_ptr)
   logical, intent(in) :: use_device_ptr
 
   integer, allocatable, dimension(:) :: lb, ub
+  MPP_TYPE_, pointer, contiguous :: field(:,:,:)
   MPP_TYPE_, pointer :: field2d(:,:)
   MPP_TYPE_, pointer :: field3d(:,:,:)
   MPP_TYPE_, pointer :: field4d(:,:,:,:)
@@ -939,6 +923,15 @@ subroutine NEGATE_HALO_  (group, field_type, j0, is, ie, use_device_ptr)
   integer :: ix, iy !< Indices of the domain-decomposed dimensions
   integer :: l, i1, i2, i3, i4
   integer :: is0, js0
+
+  if (use_device_ptr) then
+    do l=1,group%nvector
+      call MPP_GROUP_FIELD_(group, field_type, l, field)
+      call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_NEGATE, field, lbound(field,1), ubound(field,1), &
+                                  lbound(field,2), ubound(field,2), group%ksize, is, ie, j0, 0)
+    end do
+    return
+  endif
 
   ix = group%ix_v
   iy = group%iy_v
@@ -984,55 +977,20 @@ subroutine NEGATE_HALO_  (group, field_type, j0, is, ie, use_device_ptr)
     lb(iy) = j0 - js0 + 1
     ub(iy) = j0 - js0 + 1
 
-    if (use_device_ptr) then
-      select case(nd)
-        case (2)
-          !$omp target teams distribute parallel do collapse(2) default(shared) &
-          !$omp   shared(lb,ub)
-          do i2=lb(2),ub(2)
-            do i1=lb(1),ub(1)
-              field2d(i1,i2) = -field2d(i1,i2)
-            end do
-          end do
-        case (3)
-          !$omp target teams distribute parallel do collapse(2) default(shared) &
-          !$omp   shared(lb,ub)
-          do i3=lb(3),ub(3)
-            do i2=lb(2),ub(2)
-              do i1=lb(1),ub(1)
-                field3d(i1,i2,i3) = -field3d(i1,i2,i3)
-              end do
-            end do
-          end do
-        case (4)
-          !$omp target teams distribute parallel do collapse(2) default(shared) &
-          !$omp   shared(lb,ub)
-          do i4=lb(4),ub(4)
-            do i3=lb(3),ub(3)
-              do i2=lb(2),ub(2)
-                do i1=lb(1),ub(1)
-                  field4d(i1,i2,i3,i4) = -field4d(i1,i2,i3,i4)
-                end do
-              end do
-            end do
-          end do
-      end select
-    else
-      select case(nd)
-        case (2)
-          do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2))
-            field2d(i1,i2) = -field2d(i1,i2)
-          end do
-        case (3)
-          do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3))
-            field3d(i1,i2,i3) = -field3d(i1,i2,i3)
-          end do
-        case (4)
-          do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3), i4=lb(4):ub(4))
-            field4d(i1,i2,i3,i4) = -field4d(i1,i2,i3,i4)
-          end do
-      end select
-    endif
+    select case(nd)
+      case (2)
+        do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2))
+          field2d(i1,i2) = -field2d(i1,i2)
+        end do
+      case (3)
+        do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3))
+          field3d(i1,i2,i3) = -field3d(i1,i2,i3)
+        end do
+      case (4)
+        do concurrent (i1=lb(1):ub(1), i2=lb(2):ub(2), i3=lb(3):ub(3), i4=lb(4):ub(4))
+          field4d(i1,i2,i3,i4) = -field4d(i1,i2,i3,i4)
+        end do
+    end select
   enddo
 end subroutine NEGATE_HALO_
 
@@ -1045,6 +1003,7 @@ subroutine FLIP_I_  (group, field_type, j0, is, ie, offset, use_device_ptr)
   logical, intent(in) :: use_device_ptr
 
   integer, allocatable, dimension(:) :: lb, ub
+  MPP_TYPE_, pointer, contiguous :: field(:,:,:)
   MPP_TYPE_, pointer :: field2d(:,:)
   MPP_TYPE_, pointer :: field3d(:,:,:)
   MPP_TYPE_, pointer :: field4d(:,:,:,:)
@@ -1055,6 +1014,15 @@ subroutine FLIP_I_  (group, field_type, j0, is, ie, offset, use_device_ptr)
   integer :: is0, js0, offset1
 
   integer :: src(4)
+
+  if (use_device_ptr) then
+    do l=1,group%nvector
+      call MPP_GROUP_FIELD_(group, field_type, l, field)
+      call MPP_GROUP_FOLD_DEVICE_(GROUP_FOLD_FLIP, field, lbound(field,1), ubound(field,1), &
+                                  lbound(field,2), ubound(field,2), group%ksize, is, ie, j0, offset)
+    end do
+    return
+  endif
 
   ix = group%ix_v
   iy = group%iy_v
@@ -1102,95 +1070,94 @@ subroutine FLIP_I_  (group, field_type, j0, is, ie, offset, use_device_ptr)
 
     offset1 = offset - 2*is0 + 2
 
-    if (use_device_ptr) then
-      select case(nd)
-        case (2)
-          !$omp target teams distribute parallel do collapse(2) default(shared) &
-          !$omp   shared(lb,ub,offset1) private(src)
+    select case(nd)
+      case (2)
+        do i2=lb(2),ub(2)
+          do i1=lb(1),ub(1)
+            src(1) = i1
+            src(2) = i2
+            src(ix) = offset1 - src(ix)
+            field2d(i1,i2) = field2d(src(1),src(2))
+          end do
+        end do
+      case (3)
+        do i3=lb(3),ub(3)
           do i2=lb(2),ub(2)
             do i1=lb(1),ub(1)
               src(1) = i1
               src(2) = i2
+              src(3) = i3
               src(ix) = offset1 - src(ix)
-              field2d(i1,i2) = field2d(src(1),src(2))
+              field3d(i1,i2,i3) = field3d(src(1),src(2),src(3))
             end do
           end do
-        case (3)
-          !$omp target teams distribute parallel do collapse(2) default(shared) &
-          !$omp   shared(lb,ub,offset1) private(src)
+        end do
+      case (4)
+        do i4=lb(4),ub(4)
           do i3=lb(3),ub(3)
             do i2=lb(2),ub(2)
               do i1=lb(1),ub(1)
                 src(1) = i1
                 src(2) = i2
                 src(3) = i3
+                src(4) = i4
                 src(ix) = offset1 - src(ix)
-                field3d(i1,i2,i3) = field3d(src(1),src(2),src(3))
+                field4d(i1,i2,i3,i4) = field4d(src(1),src(2),src(3),src(4))
               end do
             end do
           end do
-        case (4)
-          !$omp target teams distribute parallel do collapse(2) default(shared) &
-          !$omp   shared(lb,ub,offset1) private(src)
-          do i4=lb(4),ub(4)
-            do i3=lb(3),ub(3)
-              do i2=lb(2),ub(2)
-                do i1=lb(1),ub(1)
-                  src(1) = i1
-                  src(2) = i2
-                  src(3) = i3
-                  src(4) = i4
-                  src(ix) = offset1 - src(ix)
-                  field4d(i1,i2,i3,i4) = field4d(src(1),src(2),src(3),src(4))
-                end do
-              end do
-            end do
-          end do
-      end select
-    else
-      select case(nd)
-        case (2)
-          do i2=lb(2),ub(2)
-            do i1=lb(1),ub(1)
-              src(1) = i1
-              src(2) = i2
-              src(ix) = offset1 - src(ix)
-              field2d(i1,i2) = field2d(src(1),src(2))
-            end do
-          end do
-        case (3)
-          do i3=lb(3),ub(3)
-            do i2=lb(2),ub(2)
-              do i1=lb(1),ub(1)
-                src(1) = i1
-                src(2) = i2
-                src(3) = i3
-                src(ix) = offset1 - src(ix)
-                field3d(i1,i2,i3) = field3d(src(1),src(2),src(3))
-              end do
-            end do
-          end do
-        case (4)
-          do i4=lb(4),ub(4)
-            do i3=lb(3),ub(3)
-              do i2=lb(2),ub(2)
-                do i1=lb(1),ub(1)
-                  src(1) = i1
-                  src(2) = i2
-                  src(3) = i3
-                  src(4) = i4
-                  src(ix) = offset1 - src(ix)
-                  field4d(i1,i2,i3,i4) = field4d(src(1),src(2),src(3),src(4))
-                end do
-              end do
-            end do
-          end do
-      end select
-    endif
+        end do
+    end select
   enddo
 end subroutine FLIP_I_
 
+!> Associate a pointer with a field of a group update, giving it the index bounds of the field.
+!! The first two dimensions of the field are x and y, and the others are seen as one. The field
+!! must be contiguous, because mpp_create_group_update stores only its address.
+subroutine MPP_GROUP_FIELD_(group, field_type, l, field)
+  type(mpp_group_update_type), intent(in) :: group
+  integer,                     intent(in) :: field_type !< FIELD_S, FIELD_X or FIELD_Y
+  integer,                     intent(in) :: l          !< index of the field among those of its type
+  MPP_TYPE_, pointer, contiguous          :: field(:,:,:)
+
+  MPP_TYPE_, pointer, contiguous :: flat(:)
+  type(c_ptr) :: address
+  integer     :: is, ie, js, je
+
+  select case( field_type )
+  case( FIELD_S )
+     address = group%addrs_s(l)
+     is = group%is_s ; ie = group%ie_s ; js = group%js_s ; je = group%je_s
+  case( FIELD_X )
+     address = group%addrs_x(l)
+     is = group%is_x ; ie = group%ie_x ; js = group%js_x ; je = group%je_x
+  case default
+     address = group%addrs_y(l)
+     is = group%is_y ; ie = group%ie_y ; js = group%js_y ; je = group%je_y
+  end select
+  call c_f_pointer(address, flat, [(ie-is+1)*(je-js+1)*group%ksize])
+  field(is:ie,js:je,1:group%ksize) => flat
+
+end subroutine MPP_GROUP_FIELD_
+
 #include "group_update_pack.inc"
 #include "group_update_unpack.inc"
+
+! The loops of the group update, for the host and for the OpenMP target device.
+#define GROUP_PACK_KERNEL_ MPP_GROUP_PACK_
+#define GROUP_UNPACK_KERNEL_ MPP_GROUP_UNPACK_
+#include "mpp_group_update_kernels.fh"
+#undef GROUP_PACK_KERNEL_
+#undef GROUP_UNPACK_KERNEL_
+
+#define GROUP_KERNELS_ON_DEVICE_
+#define GROUP_PACK_KERNEL_ MPP_GROUP_PACK_DEVICE_
+#define GROUP_UNPACK_KERNEL_ MPP_GROUP_UNPACK_DEVICE_
+#define GROUP_FOLD_KERNEL_ MPP_GROUP_FOLD_DEVICE_
+#include "mpp_group_update_kernels.fh"
+#undef GROUP_KERNELS_ON_DEVICE_
+#undef GROUP_PACK_KERNEL_
+#undef GROUP_UNPACK_KERNEL_
+#undef GROUP_FOLD_KERNEL_
 
 !> @}

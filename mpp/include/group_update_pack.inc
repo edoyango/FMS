@@ -16,23 +16,16 @@
 !* governing permissions and limitations under the License.
 !***********************************************************************
 
+!> Pack the send buffer of a group update: one call of the pack kernel for each segment and field.
+!! The kernels are in mpp_group_update_kernels.fh.
 subroutine GROUP_UPDATE_PACK_ (group, buffer, buffer_start_pos, use_device_ptr)
+  !$ use omp_lib, only: omp_get_max_threads
   type(mpp_group_update_type), intent(in) :: group
-  MPP_TYPE_, intent(out) :: buffer(:)
+  MPP_TYPE_, intent(inout), contiguous :: buffer(:)
   integer, intent(in) :: buffer_start_pos
-  logical, intent(in) :: use_device_ptr
+  logical, intent(in) :: use_device_ptr !< pack on the OpenMP target device
 
-  integer :: n, buffer_pos, pos, is, ie, js, je, ni, nj, rotation
-  integer :: i, j, k, l, idx, nk
-  integer :: npack, ksize
-
-  MPP_TYPE_ :: field (group%is_s:group%ie_s,group%js_s:group%je_s, group%ksize)
-  MPP_TYPE_ :: fieldx(group%is_x:group%ie_x,group%js_x:group%je_x, group%ksize)
-  MPP_TYPE_ :: fieldy(group%is_y:group%ie_y,group%js_y:group%je_y, group%ksize)
-
-  pointer(ptr_field, field)
-  pointer(ptr_fieldx, fieldx)
-  pointer(ptr_fieldy, fieldy)
+  integer :: n, nc, nchunk, ksize
 
   if (group%nscalar.gt.0 .and. (group%ix_s.ne.1 .or. group%iy_s.ne.2) .or. &
       group%nvector.gt.0 .and. (group%ix_v.ne.1 .or. group%iy_v.ne.2)) then
@@ -41,625 +34,75 @@ subroutine GROUP_UPDATE_PACK_ (group, buffer, buffer_start_pos, use_device_ptr)
     return
   endif
 
-  npack = group%npack
   ksize = group%ksize
 
-  if( group%k_loop_inside ) then
-  ! nvfortran + cray pointers imposes some restrictions on the loops below:
-  !   * the compiler cannot privatise OpenMP cray pointers in offloaded loops. Hence, inner loops
-  !     must be ported rather than the whole outer loop.
-  !   * the more verbose form of openmp offload loops must be used. Would prefer "target teams loop".
-  !   * default(shared) must be used otherwise loops hang or segfault. Would prefer "default(none)".
-#ifndef __NVCOMPILER_OPENMP_GPU
-    !$OMP parallel do default(shared) shared(npack,group,ksize,buffer_start_pos) &
-    !$OMP                          private(buffer_pos,pos,is,ie,js,je,rotation, &
-    !$OMP                                  ptr_field, ptr_fieldx, ptr_fieldy,n,k,ni,nj,idx)
-#endif
-    do n = 1, npack
-       buffer_pos = group%pack_buffer_pos(n) + buffer_start_pos
-       pos  = buffer_pos
-       is = group%pack_is(n); ie = group%pack_ie(n); ni = ie-is+1
-       js = group%pack_js(n); je = group%pack_je(n); nj = je-js+1
-       rotation = group%pack_rotation(n)
-       if( group%pack_type(n) == FIELD_S ) then
-          select case( rotation )
-          case(ZERO)
-             do l=1, group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_field) &
-                !$omp   map(to: field(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do j = js, je
-                      do i = is, ie
-                         idx = pos + (k-1)*nj*ni + (j-js)*ni + (i-is) + 1
-                         buffer(idx) = field(i,j,k)
-                      end do
-                   end do
-                enddo
-                pos = pos + ksize*nj*ni
-             enddo
-          case( MINUS_NINETY )
-             do l=1,group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_field) &
-                !$omp   map(to: field(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do i = is, ie
-                      do j = je, js, -1
-                         idx = pos + (k-1)*nj*ni + (i-is)*nj + (je-j) + 1
-                         buffer(idx) = field(i,j,k)
-                      end do
-                   end do
-                end do
-                pos = pos + ksize*nj*ni
-             end do
-          case( NINETY )
-             do l=1,group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_field) &
-                !$omp   map(to: field(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do i = ie, is, -1
-                      do j = js, je
-                         idx = pos + (k-1)*nj*ni + (ie-i)*nj + (j-js) + 1
-                         buffer(idx) = field(i,j,k)
-                      end do
-                   end do
-                end do
-                pos = pos + ksize*nj*ni
-             end do
-          case( ONE_HUNDRED_EIGHTY )
-             do l=1,group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_field) &
-                !$omp   map(to: field(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do j = je, js, -1
-                      do i = ie, is, -1
-                         idx = pos + (k-1)*nj*ni + (je-j)*ni + (ie-i) + 1
-                         buffer(idx) = field(i,j,k)
-                      end do
-                   end do
-                end do
-                pos = pos + ksize*nj*ni
-             end do
-          end select
-       else if( group%pack_type(n) == FIELD_X  ) then
-          select case( rotation )
-          case(ZERO)
-             do l=1, group%nvector  ! loop over number of fields
-                ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldx) &
-                !$omp   map(to: fieldx(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do j = js, je
-                      do i = is, ie
-                         idx = pos + (k-1)*nj*ni + (j-js)*ni + (i-is) + 1
-                         buffer(idx) = fieldx(i,j,k)
-                      end do
-                   end do
-                end do
-                pos = pos + ksize*nj*ni
-             end do
-          case( MINUS_NINETY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,is,ie,je,js,pos,nj,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do i = is, ie
-                         do j = je, js, -1
-                          idx = pos + (k-1)*nj*ni + (i-is)*nj + (je-j) + 1
-                          buffer(idx) = fieldy(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,is,ie,je,js,pos,nj,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do i = is, ie
-                         do j = je, js, -1
-                            idx = pos + (k-1)*nj*ni + (i-is)*nj + (je-j) + 1
-                            buffer(idx) = -fieldy(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             end if
-          case( NINETY )
-             do l=1, group%nvector  ! loop over number of fields
-                ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,is,ie,je,js,pos,nj,ni,ptr_fieldy) &
-                !$omp   map(to: fieldy(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do i = ie, is, -1
-                      do j = js, je
-                       !   pos = pos + 1
-                       !   buffer(pos) = fieldy(i,j,k)
-                         idx = pos + (k-1)*nj*ni + (ie-i)*nj + (j-js) + 1
-                         buffer(idx) = fieldy(i,j,k)
-                      end do
-                   end do
-                end do
-                pos = pos + ksize*nj*ni
-             end do
-          case( ONE_HUNDRED_EIGHTY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do j = je, js, -1
-                         do i = ie, is, -1
-                            idx = pos + (k-1)*nj*ni + (je-j)*ni + (ie-i) + 1
-                            buffer(idx) = fieldx(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do j = je, js, -1
-                         do i = ie, is, -1
-                            idx = pos + (k-1)*nj*ni + (je-j)*ni + (ie-i) + 1
-                            buffer(idx) = -fieldx(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             end if
-          end select ! select case( rotation(n) )
-       else if( group%pack_type(n) == FIELD_Y ) then
-          select case( rotation )
-          case(ZERO)
-             do l=1, group%nvector  ! loop over number of fields
-                ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,is,ie,je,js,pos,nj,ni,ptr_fieldy) &
-                !$omp   map(to: fieldy(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do j = js, je
-                      do i = is, ie
-                         idx = pos + (k-1)*nj*ni + (j-js)*ni + (i-is) + 1
-                         buffer(idx) = fieldy(i,j,k)
-                      end do
-                   end do
-                end do
-                pos = pos + ksize*nj*ni
-             end do
-          case( MINUS_NINETY )
-             do l=1,group%nvector  ! loop over number of fields
-                ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldx) &
-                !$omp   map(to: fieldx(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                do k = 1, ksize
-                   do i = is, ie
-                      do j = je, js, -1
-                       idx = pos + (k-1)*nj*ni + (i-is)*nj + (je-j) + 1
-                       buffer(idx) = fieldx(i,j,k)
-                      end do
-                   end do
-                end do
-                pos = pos + ksize*nj*ni
-             end do
-          case( NINETY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1, group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do i = ie, is, -1
-                         do j = js, je
-                            idx = pos + (k-1)*nj*ni + (ie-i)*nj + (j-js) + 1
-                            buffer(idx) = fieldx(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do i = ie, is, -1
-                         do j = js, je
-                            idx = pos + (k-1)*nj*ni + (ie-i)*nj + (j-js) + 1
-                            buffer(idx) = -fieldx(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             end if
-          case( ONE_HUNDRED_EIGHTY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,is,ie,je,js,pos,nj,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do j = je, js, -1
-                         do i = ie, is, -1
-                            idx = pos + (k-1)*nj*ni + (je-j)*ni + (ie-i) + 1
-                            buffer(idx) = fieldy(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,k,idx) shared(ksize,is,ie,je,js,pos,nj,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie,js:je,1:ksize)) map(from: buffer(pos+1:pos+ksize*nj*ni))
-#endif
-                   do k = 1, ksize
-                      do j = je, js, -1
-                         do i = ie, is, -1
-                            idx = pos + (k-1)*nj*ni + (je-j)*ni + (ie-i) + 1
-                            buffer(idx) = -fieldy(i,j,k)
-                         end do
-                      end do
-                   end do
-                   pos = pos + ksize*nj*ni
-                end do
-             end if
-          end select ! select case( rotation(n) )
-       endif
-    enddo
+  if (use_device_ptr) then
+    ! the loops inside the kernels run in parallel on the device
+    do n = 1, group%npack
+      call pack_segment(n, 1, ksize)
+    end do
   else
-#ifndef __NVCOMPILER_OPENMP_GPU
-    !$OMP parallel do default(shared) shared(npack,group,ksize,buffer_start_pos) &
-    !$OMP                          private(buffer_pos,pos,is,ie,js,je,rotation, &
-    !$OMP                                  ptr_field, ptr_fieldx, ptr_fieldy,n,k,ni,nj,idx)
-#endif
-    do nk = 1, npack*ksize
-       n = (nk-1)/ksize + 1
-       k = mod((nk-1), ksize) + 1
-       buffer_pos = group%pack_buffer_pos(n) + buffer_start_pos
-       pos  = buffer_pos + (k-1)*group%pack_size(n)
-       is = group%pack_is(n); ie = group%pack_ie(n); ni = ie-is+1
-       js = group%pack_js(n); je = group%pack_je(n); nj = je-js+1
-       rotation = group%pack_rotation(n)
-       if( group%pack_type(n) == FIELD_S ) then
-          select case( rotation )
-          case(ZERO)
-             do l=1, group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_field) &
-                !$omp   map(to: field(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do j = js, je
-                   do i = is, ie
-                      idx = pos + (j-js)*ni + (i-is) + 1
-                      buffer(idx) = field(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             enddo
-          case( MINUS_NINETY )
-             do l=1,group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_field) &
-                !$omp   map(to: field(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do i = is, ie
-                   do j = je, js, -1
-                      idx = pos + (i-is)*nj + (je-j) + 1
-                      buffer(idx) = field(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             end do
-          case( NINETY )
-             do l=1,group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_field) &
-                !$omp   map(to: field(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do i = ie, is, -1
-                   do j = js, je
-                      idx = pos + (ie-i)*nj + (j-js) + 1
-                      buffer(idx) = field(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             end do
-          case( ONE_HUNDRED_EIGHTY )
-             do l=1,group%nscalar  ! loop over number of fields
-                ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_field) &
-                !$omp   map(to: field(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do j = je, js, -1
-                   do i = ie, is, -1
-                      idx = pos + (je-j)*ni + (ie-i) + 1
-                      buffer(idx) = field(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             end do
-          end select
-       else if( group%pack_type(n) == FIELD_X  ) then
-          select case( rotation )
-          case(ZERO)
-             do l=1, group%nvector  ! loop over number of fields
-                ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldx) &
-                !$omp   map(to: fieldx(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do j = js, je
-                   do i = is, ie
-                      idx = pos + (j-js)*ni + (i-is) + 1
-                      buffer(idx) = fieldx(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             end do
-          case( MINUS_NINETY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do i = is, ie
-                      do j = je, js, -1
-                         idx = pos + (i-is)*nj + (je-j) + 1
-                         buffer(idx) = fieldy(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do i = is, ie
-                      do j = je, js, -1
-                         idx = pos + (i-is)*nj + (je-j) + 1
-                         buffer(idx) = -fieldy(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             end if
-          case( NINETY )
-             do l=1, group%nvector  ! loop over number of fields
-                ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldy) &
-                !$omp   map(to: fieldy(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do i = ie, is, -1
-                   do j = js, je
-                      idx = pos + (ie-i)*nj + (j-js) + 1
-                      buffer(idx) = fieldy(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             end do
-          case( ONE_HUNDRED_EIGHTY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do j = je, js, -1
-                      do i = ie, is, -1
-                         idx = pos + (je-j)*ni + (ie-i) + 1
-                         buffer(idx) = fieldx(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do j = je, js, -1
-                      do i = ie, is, -1
-                         idx = pos + (je-j)*ni + (ie-i) + 1
-                         buffer(idx) = -fieldx(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             end if
-          end select ! select case( rotation(n) )
-       else if( group%pack_type(n) == FIELD_Y ) then
-          select case( rotation )
-          case(ZERO)
-             do l=1, group%nvector  ! loop over number of fields
-                ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldy) &
-                !$omp   map(to: fieldy(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do j = js, je
-                   do i = is, ie
-                      idx = pos + (j-js)*ni + (i-is) + 1
-                      buffer(idx) = fieldy(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             end do
-          case( MINUS_NINETY )
-             do l=1,group%nvector  ! loop over number of fields
-                ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldx) &
-                !$omp   map(to: fieldx(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                do i = is, ie
-                   do j = je, js, -1
-                      idx = pos + (i-is)*nj + (je-j) + 1
-                      buffer(idx) = fieldx(i,j,k)
-                   end do
-                end do
-                pos = pos + nj*ni
-             end do
-          case( NINETY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1, group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do i = ie, is, -1
-                      do j = js, je
-                         idx = pos + (ie-i)*nj + (j-js) + 1
-                         buffer(idx) = fieldx(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldx) &
-                   !$omp   map(to: fieldx(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do i = ie, is, -1
-                      do j = js, je
-                         idx = pos + (ie-i)*nj + (j-js) + 1
-                         buffer(idx) = -fieldx(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             end if
-          case( ONE_HUNDRED_EIGHTY )
-             if( BTEST(group%flags_v,SCALAR_BIT) ) then
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do j = je, js, -1
-                      do i = ie, is, -1
-                         idx = pos + (je-j)*ni + (ie-i) + 1
-                         buffer(idx) = fieldy(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             else
-                do l=1,group%nvector  ! loop over number of fields
-                   ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-                   !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-                   !$omp   default(shared) private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldy) &
-                   !$omp   map(to: fieldy(is:ie, js:je, k)) map(from: buffer(pos+1:pos+nj*ni))
-#endif
-                   do j = je, js, -1
-                      do i = ie, is, -1
-                         idx = pos + (je-j)*ni + (ie-i) + 1
-                         buffer(idx) = -fieldy(i,j,k)
-                      end do
-                   end do
-                   pos = pos + nj*ni
-                end do
-             end if
-          end select ! select case( rotation(n) )
-       endif
-    enddo
+    ! With more threads than nthread_control_loop, the levels of each segment are divided into one
+    ! chunk for each thread, so that the parallel loop has enough iterations to share out.
+    ! Otherwise a call packs all the levels.
+    nchunk = 1
+    !$ if( .NOT. group%k_loop_inside ) nchunk = min(ksize, omp_get_max_threads())
+    !$OMP parallel do default(shared) private(n)
+    do nc = 1, group%npack*nchunk
+      n = (nc-1)/nchunk + 1
+      call pack_segment(n, mod(nc-1, nchunk)*ksize/nchunk + 1, (mod(nc-1, nchunk)+1)*ksize/nchunk)
+    end do
   endif
+
+contains
+
+  !> Pack levels ks:ke of a segment. The buffer holds the fields of a segment one after the other.
+  subroutine pack_segment (n, ks, ke)
+    integer, intent(in) :: n !< Index of the segment
+    integer, intent(in) :: ks, ke
+
+    MPP_TYPE_, pointer, contiguous :: field(:,:,:)
+    integer :: field_type, nfield, l
+    integer :: is, ie, js, je, ni, nj, pos, rotation
+    logical :: negate
+
+    is = group%pack_is(n); ie = group%pack_ie(n); ni = ie-is+1
+    js = group%pack_js(n); je = group%pack_je(n); nj = je-js+1
+    pos = group%pack_buffer_pos(n) + buffer_start_pos + (ks-1)*nj*ni
+    rotation = group%pack_rotation(n)
+    field_type = group%pack_type(n)
+    negate = .false.
+
+    if (field_type == FIELD_S) then
+      nfield = group%nscalar
+    else
+      nfield = group%nvector
+      ! A component changes sign for some of the rotations, unless the fields are a pair of scalars.
+      if (.not. BTEST(group%flags_v, SCALAR_BIT)) then
+        negate = rotation == ONE_HUNDRED_EIGHTY .or. &
+                 (rotation == MINUS_NINETY .and. field_type == FIELD_X) .or. &
+                 (rotation == NINETY .and. field_type == FIELD_Y)
+      endif
+      ! A rotation by a quarter turn takes the x-component from the y-field, and the reverse.
+      if (rotation == MINUS_NINETY .or. rotation == NINETY) then
+        field_type = merge(FIELD_Y, FIELD_X, field_type == FIELD_X)
+      endif
+    endif
+
+    do l = 1, nfield
+      call MPP_GROUP_FIELD_(group, field_type, l, field)
+      if (use_device_ptr) then
+        call MPP_GROUP_PACK_DEVICE_(buffer, field, lbound(field,1), ubound(field,1), &
+                                    lbound(field,2), ubound(field,2), ksize, &
+                                    is, ie, js, je, ks, ke, pos, rotation, negate)
+      else
+        call MPP_GROUP_PACK_(buffer, field, lbound(field,1), ubound(field,1), &
+                             lbound(field,2), ubound(field,2), ksize, &
+                             is, ie, js, je, ks, ke, pos, rotation, negate)
+      endif
+      pos = pos + ksize*nj*ni
+    end do
+  end subroutine pack_segment
 end subroutine GROUP_UPDATE_PACK_
 
 subroutine GROUP_UPDATE_PACK_GENERAL_ (group, buffer, buffer_start_pos)

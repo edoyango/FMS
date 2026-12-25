@@ -42,6 +42,7 @@ libmpp_la_SOURCES = \
   gfdl_nompi_f08.F90 \
   include/group_update_pack.inc \
   include/group_update_unpack.inc \
+  include/mpp_group_update_kernels.fh \
   include/mpp_alltoall_mpi.fh \
   include/mpp_alltoall_nocomm.fh \
   include/mpp_chksum.fh \
@@ -189,6 +190,7 @@ mpp_domains_mod.$(FC_MODEXT): \
   include/mpp_get_boundary.fh \
   include/mpp_get_boundary_ad.fh \
   include/mpp_group_update.fh \
+  include/mpp_group_update_kernels.fh \
   include/group_update_pack.inc \
   include/group_update_unpack.inc \
   include/mpp_update_domains2D.fh \

@@ -37,6 +37,11 @@
     character(len=8) :: text
 
     if( n.LE.mpp_domains_stack_size )return
+    ! a copy of the stack on the OpenMP target device goes with it; the next offloaded update maps the new stack
+    if( mpp_domains_stack_on_device )then
+       !$omp target exit data map(delete: mpp_domains_stack)
+       mpp_domains_stack_on_device = .false.
+    endif
     if( allocated(mpp_domains_stack) )deallocate(mpp_domains_stack)
     allocate( mpp_domains_stack(n) )
     if( allocated(mpp_domains_stack_nonblock) )deallocate(mpp_domains_stack_nonblock)

@@ -1996,6 +1996,18 @@ end subroutine init_nonblock_type
 #define NEGATE_HALO_ negate_halo_r8
 #undef FLIP_I_
 #define FLIP_I_ flip_i_r8
+#undef MPP_GROUP_FIELD_
+#define MPP_GROUP_FIELD_ mpp_group_field_r8
+#undef MPP_GROUP_PACK_
+#define MPP_GROUP_PACK_ mpp_group_pack_r8
+#undef MPP_GROUP_UNPACK_
+#define MPP_GROUP_UNPACK_ mpp_group_unpack_r8
+#undef MPP_GROUP_PACK_DEVICE_
+#define MPP_GROUP_PACK_DEVICE_ mpp_group_pack_device_r8
+#undef MPP_GROUP_UNPACK_DEVICE_
+#define MPP_GROUP_UNPACK_DEVICE_ mpp_group_unpack_device_r8
+#undef MPP_GROUP_FOLD_DEVICE_
+#define MPP_GROUP_FOLD_DEVICE_ mpp_group_fold_device_r8
 #include <mpp_group_update.fh>
 
 #undef MPP_TYPE_
@@ -2030,4 +2042,16 @@ end subroutine init_nonblock_type
 #define NEGATE_HALO_ negate_halo_r4
 #undef FLIP_I_
 #define FLIP_I_ flip_i_r4
+#undef MPP_GROUP_FIELD_
+#define MPP_GROUP_FIELD_ mpp_group_field_r4
+#undef MPP_GROUP_PACK_
+#define MPP_GROUP_PACK_ mpp_group_pack_r4
+#undef MPP_GROUP_UNPACK_
+#define MPP_GROUP_UNPACK_ mpp_group_unpack_r4
+#undef MPP_GROUP_PACK_DEVICE_
+#define MPP_GROUP_PACK_DEVICE_ mpp_group_pack_device_r4
+#undef MPP_GROUP_UNPACK_DEVICE_
+#define MPP_GROUP_UNPACK_DEVICE_ mpp_group_unpack_device_r4
+#undef MPP_GROUP_FOLD_DEVICE_
+#define MPP_GROUP_FOLD_DEVICE_ mpp_group_fold_device_r4
 #include <mpp_group_update.fh>

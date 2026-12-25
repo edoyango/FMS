@@ -16,23 +16,16 @@
 !* governing permissions and limitations under the License.
 !***********************************************************************
 
+!> Unpack the receive buffer of a group update: one call of the unpack kernel for each segment and
+!! field. The kernels are in mpp_group_update_kernels.fh.
 subroutine GROUP_UPDATE_UNPACK_ (group, buffer, buffer_start_pos, use_device_ptr)
+  !$ use omp_lib, only: omp_get_max_threads
   type(mpp_group_update_type), intent(in) :: group
-  MPP_TYPE_, intent(in) :: buffer(:)
+  MPP_TYPE_, intent(in), contiguous :: buffer(:)
   integer, intent(in) :: buffer_start_pos
-  logical, intent(in) :: use_device_ptr
+  logical, intent(in) :: use_device_ptr !< unpack on the OpenMP target device
 
-  integer :: n, buffer_pos, pos, is, ie, js, je, ni, nj
-  integer :: i, j, k, l, idx, nk
-  integer :: nunpack, ksize
-
-  MPP_TYPE_ :: field (group%is_s:group%ie_s,group%js_s:group%je_s, group%ksize)
-  MPP_TYPE_ :: fieldx(group%is_x:group%ie_x,group%js_x:group%je_x, group%ksize)
-  MPP_TYPE_ :: fieldy(group%is_y:group%ie_y,group%js_y:group%je_y, group%ksize)
-
-  pointer(ptr_field, field)
-  pointer(ptr_fieldx, fieldx)
-  pointer(ptr_fieldy, fieldy)
+  integer :: n, nc, nchunk, ksize
 
   if (group%nscalar.gt.0 .and. (group%ix_s.ne.1 .or. group%iy_s.ne.2) .or. &
       group%nvector.gt.0 .and. (group%ix_v.ne.1 .or. group%iy_v.ne.2)) then
@@ -41,154 +34,53 @@ subroutine GROUP_UPDATE_UNPACK_ (group, buffer, buffer_start_pos, use_device_ptr
     return
   endif
 
-  nunpack = group%nunpack
   ksize = group%ksize
 
-  if( group%k_loop_inside ) then
-  ! nvfortran + cray pointers imposes some restrictions on the loops below:
-  !   * the compiler cannot privatise OpenMP cray pointers in offloaded loops. Hence, inner loops
-  !     must be ported rather than the whole outer loop.
-  !   * the more verbose form of openmp offload loops must be used. Would prefer "target teams loop".
-  !   * default(shared) must be used otherwise loops hang or segfault. Would prefer "default(none)".
-#ifndef __NVCOMPILER_OPENMP_GPU
-    !$OMP parallel do default(shared) shared(nunpack,group,ksize,buffer_start_pos) &
-    !$OMP                          private(buffer_pos,pos,is, ie, js, je, &
-    !$OMP                                  ptr_field, ptr_fieldx, ptr_fieldy, n,k,ni,nj,idx)
-#endif
-    do n = nunpack, 1, -1
-       buffer_pos = group%unpack_buffer_pos(n) + buffer_start_pos
-       pos = buffer_pos
-       is = group%unpack_is(n); ie = group%unpack_ie(n); ni = ie-is+1
-       js = group%unpack_js(n); je = group%unpack_je(n); nj = je-js+1
-       if( group%unpack_type(n) == FIELD_S ) then
-          do l=1,group%nscalar  ! loop over number of fields
-             ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-             !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-             !$omp   default(shared) &
-             !$omp   private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_field) &
-             !$omp   map(to: buffer(pos+1:pos+ksize*nj*ni)) &
-             !$omp   map(from: field(is:ie,js:je,1:ksize))
-#endif
-             do k = 1, ksize
-                do j = js, je
-                   do i = is, ie
-                      idx = pos + (k-1)*nj*ni + (j-js)*ni + (i-is) + 1
-                      field(i,j,k) = buffer(idx)
-                   end do
-                end do
-             end do
-             pos = pos + ksize*nj*ni
-          end do
-       else if( group%unpack_type(n) == FIELD_X ) then
-          do l=1,group%nvector  ! loop over number of fields
-             ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-             !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-             !$omp   default(shared) &
-             !$omp   private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldx) &
-             !$omp   map(to: buffer(pos+1:pos+ksize*nj*ni)) &
-             !$omp   map(from: fieldx(is:ie,js:je,1:ksize))
-#endif
-             do k = 1, ksize
-                do j = js, je
-                   do i = is, ie
-                      idx = pos + (k-1)*nj*ni + (j-js)*ni + (i-is) + 1
-                      fieldx(i,j,k) = buffer(idx)
-                   end do
-                end do
-             end do
-             pos = pos + ksize*nj*ni
-          end do
-       else if( group%unpack_type(n) == FIELD_Y ) then
-          do l=1,group%nvector  ! loop over number of fields
-             ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-             !$omp target teams distribute parallel do collapse(3) if(use_device_ptr) &
-             !$omp   default(shared) &
-             !$omp   private(i,j,k,idx) shared(ksize,js,je,is,ie,pos,nj,ni,ptr_fieldy) &
-             !$omp   map(to: buffer(pos+1:pos+ksize*nj*ni)) &
-             !$omp   map(from: fieldy(is:ie,js:je,1:ksize))
-#endif
-             do k = 1, ksize
-                do j = js, je
-                   do i = is, ie
-                      idx = pos + (k-1)*nj*ni + (j-js)*ni + (i-is) + 1
-                      fieldy(i,j,k) = buffer(idx)
-                   end do
-                end do
-             end do
-             pos = pos + ksize*nj*ni
-          end do
-       endif
-    enddo
+  if (use_device_ptr) then
+    do n = group%nunpack, 1, -1
+      call unpack_segment(n, 1, ksize)
+    end do
   else
-#ifndef __NVCOMPILER_OPENMP_GPU
-    !$OMP parallel do default(shared) shared(nunpack,group,ksize,buffer_start_pos) &
-    !$OMP                          private(buffer_pos,pos,is, ie, js, je, &
-    !$OMP                                  ptr_field, ptr_fieldx, ptr_fieldy,n,k,ni,nj,idx)
-#endif
-    do nk = nunpack*ksize, 1, -1
-       n = (nk-1)/ksize + 1
-       k = mod((nk-1), ksize) + 1
-       buffer_pos = group%unpack_buffer_pos(n) + buffer_start_pos
-       pos = buffer_pos + (k-1)*group%unpack_size(n)
-       is = group%unpack_is(n); ie = group%unpack_ie(n); ni = ie-is+1
-       js = group%unpack_js(n); je = group%unpack_je(n); nj = je-js+1
-       if( group%unpack_type(n) == FIELD_S ) then
-          do l=1,group%nscalar  ! loop over number of fields
-             ptr_field = transfer(group%addrs_s(l), ptr_field)
-#ifdef __NVCOMPILER_OPENMP_GPU
-             !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-             !$omp   default(shared) &
-             !$omp   private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_field) &
-             !$omp   map(to: buffer(pos+1:pos+nj*ni)) map(from: field(is:ie,js:je,k))
-#endif
-             do j = js, je
-                do i = is, ie
-                   idx = pos + (j-js)*ni + (i-is) + 1
-                   field(i,j,k) = buffer(idx)
-                end do
-             end do
-             pos = pos + ni*nj
-          end do
-       else if( group%unpack_type(n) == FIELD_X ) then
-          do l=1,group%nvector  ! loop over number of fields
-             ptr_fieldx = transfer(group%addrs_x(l), ptr_fieldx)
-#ifdef __NVCOMPILER_OPENMP_GPU
-             !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-             !$omp   default(shared) &
-             !$omp   private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldx) &
-             !$omp   map(to: buffer(pos+1:pos+nj*ni)) map(from: fieldx(is:ie,js:je,k))
-#endif
-             do j = js, je
-                do i = is, ie
-                   idx = pos + (j-js)*ni + (i-is) + 1
-                   fieldx(i,j,k) = buffer(idx)
-                end do
-             end do
-             pos = pos + ni*nj
-          end do
-       else if( group%unpack_type(n) == FIELD_Y ) then
-          do l=1,group%nvector  ! loop over number of fields
-             ptr_fieldy = transfer(group%addrs_y(l), ptr_fieldy)
-#ifdef __NVCOMPILER_OPENMP_GPU
-             !$omp target teams distribute parallel do collapse(2) if(use_device_ptr) &
-             !$omp   default(shared) &
-             !$omp   private(i,j,idx) shared(k,js,je,is,ie,pos,ni,ptr_fieldy) &
-             !$omp   map(to: buffer(pos+1:pos+nj*ni)) map(from: fieldy(is:ie,js:je,k))
-#endif
-             do j = js, je
-                do i = is, ie
-                 idx = pos + (j-js)*ni + (i-is) + 1
-                 fieldy(i,j,k) = buffer(idx)
-                end do
-             end do
-             pos = pos + ni*nj
-          end do
-       endif
-    enddo
+    ! the levels are divided into chunks as in GROUP_UPDATE_PACK_
+    nchunk = 1
+    !$ if( .NOT. group%k_loop_inside ) nchunk = min(ksize, omp_get_max_threads())
+    !$OMP parallel do default(shared) private(n)
+    do nc = group%nunpack*nchunk, 1, -1
+      n = (nc-1)/nchunk + 1
+      call unpack_segment(n, mod(nc-1, nchunk)*ksize/nchunk + 1, (mod(nc-1, nchunk)+1)*ksize/nchunk)
+    end do
   endif
+
+contains
+
+  !> Unpack levels ks:ke of a segment.
+  subroutine unpack_segment (n, ks, ke)
+    integer, intent(in) :: n !< Index of the segment
+    integer, intent(in) :: ks, ke
+
+    MPP_TYPE_, pointer, contiguous :: field(:,:,:)
+    integer :: nfield, l
+    integer :: is, ie, js, je, ni, nj, pos
+
+    is = group%unpack_is(n); ie = group%unpack_ie(n); ni = ie-is+1
+    js = group%unpack_js(n); je = group%unpack_je(n); nj = je-js+1
+    pos = group%unpack_buffer_pos(n) + buffer_start_pos + (ks-1)*nj*ni
+    nfield = merge(group%nscalar, group%nvector, group%unpack_type(n) == FIELD_S)
+
+    do l = 1, nfield
+      call MPP_GROUP_FIELD_(group, group%unpack_type(n), l, field)
+      if (use_device_ptr) then
+        call MPP_GROUP_UNPACK_DEVICE_(buffer, field, lbound(field,1), ubound(field,1), &
+                                      lbound(field,2), ubound(field,2), ksize, &
+                                      is, ie, js, je, ks, ke, pos)
+      else
+        call MPP_GROUP_UNPACK_(buffer, field, lbound(field,1), ubound(field,1), &
+                               lbound(field,2), ubound(field,2), ksize, &
+                               is, ie, js, je, ks, ke, pos)
+      endif
+      pos = pos + ksize*nj*ni
+    end do
+  end subroutine unpack_segment
 end subroutine GROUP_UPDATE_UNPACK_
 
 subroutine GROUP_UPDATE_UNPACK_GENERAL_ (group, buffer, buffer_start_pos)

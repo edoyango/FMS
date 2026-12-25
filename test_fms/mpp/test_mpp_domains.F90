@@ -261,7 +261,7 @@ program test_mpp_domains
   endif
 
   if( test_group_offload) then
-#ifdef __NVCOMPILER_OPENMP_GPU
+#if defined(__NVCOMPILER_OPENMP_GPU) || defined(__flang__)
      if (mpp_pe() == mpp_root_pe())  print *, '--------------------> Calling test_group <-------------------'
      call test_group_update( 'Folded-north', use_omp_offload=test_group_offload )
      call test_group_update( 'Cubic-Grid', use_omp_offload=test_group_offload )
