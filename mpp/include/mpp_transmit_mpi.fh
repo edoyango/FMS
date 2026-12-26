@@ -248,9 +248,18 @@
 !                                MPP_GATHER                                   !
 !                                                                             !
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+! The mpi_f08 module of an MPI library built with LLVM Flang may declare its buffers as assumed-size
+! arrays (Open MPI 5.0 does). An assumed-rank array cannot be passed to those, so with this compiler
+! the routines below pass a rank-one pointer to the same data.
     subroutine MPP_GATHER_( send_data, recv_data, count, root_pe, pelist, ierr)
+#ifdef __flang__
+      MPP_TYPE_, target, contiguous, intent(in) :: send_data(..)
+      MPP_TYPE_, target, contiguous, intent(inout) :: recv_data(..)
+      MPP_TYPE_, pointer, contiguous :: send_data_ptr(:), recv_data_ptr(:)
+#else
       MPP_TYPE_, intent(in) :: send_data(..)
       MPP_TYPE_, intent(inout) :: recv_data(..)
+#endif
       integer, intent(in) :: count, root_pe
       integer, intent(in) :: pelist(:)
       integer, intent(inout) :: ierr
@@ -264,14 +273,27 @@
       ! Rank number should be in reference to new comm
       root_pe2 = findloc(pelist, root_pe, dim=1) - 1
 
+#ifdef __flang__
+      call c_f_pointer(c_loc(send_data), send_data_ptr, [size(send_data)])
+      call c_f_pointer(c_loc(recv_data), recv_data_ptr, [size(recv_data)])
+      call MPI_GATHER(send_data_ptr, count, MPI_TYPE_, &
+                      recv_data_ptr, count, MPI_TYPE_, root_pe2, comm, ierr)
+#else
       call MPI_GATHER(send_data, count, MPI_TYPE_, &
                       recv_data, count, MPI_TYPE_, root_pe2, comm, ierr)
+#endif
 
     end subroutine MPP_GATHER_
 
     subroutine MPP_GATHERV_( send_data, send_count, recv_data, recv_counts, displs, root_pe, pelist, ierr)
+#ifdef __flang__
+      MPP_TYPE_, target, contiguous, intent(in) :: send_data(..)
+      MPP_TYPE_, target, contiguous, intent(inout) :: recv_data(..)
+      MPP_TYPE_, pointer, contiguous :: send_data_ptr(:), recv_data_ptr(:)
+#else
       MPP_TYPE_, intent(in) :: send_data(..)
       MPP_TYPE_, intent(inout) :: recv_data(..)
+#endif
       integer, intent(in) :: send_count, root_pe
       integer, intent(in) :: recv_counts(:), displs(:), pelist(:)
       integer, intent(inout) :: ierr
@@ -286,8 +308,15 @@
       ! Rank number should be in reference to new comm
       root_pe2 = findloc(pelist, root_pe, dim=1) - 1
 
+#ifdef __flang__
+      call c_f_pointer(c_loc(send_data), send_data_ptr, [size(send_data)])
+      call c_f_pointer(c_loc(recv_data), recv_data_ptr, [size(recv_data)])
+      call MPI_GATHERV(send_data_ptr, send_count, MPI_TYPE_, &
+                       recv_data_ptr, recv_counts, displs, MPI_TYPE_, root_pe2, comm, ierr)
+#else
       call MPI_GATHERV(send_data, send_count, MPI_TYPE_, &
                        recv_data, recv_counts, displs, MPI_TYPE_, root_pe2, comm, ierr)
+#endif
 
     end subroutine MPP_GATHERV_
 !> @}
