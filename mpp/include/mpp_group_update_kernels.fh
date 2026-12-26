@@ -31,20 +31,20 @@
 !! On the host most of the time goes into rows that are as short as the halo is wide, so the
 !! kernels must copy a short row cheaply. That is why field and buffer have the TARGET
 !! attribute: without it gfortran knows that they are distinct, and replaces the copy of each
-!! row by a call to memcpy. The scalar arguments are passed by value.
+!! row by a call to memcpy.
 
 !> Copy a segment of a field into the message buffer.
 !! The loop order follows the rotation between the tiles of the sender and the receiver.
 subroutine GROUP_PACK_KERNEL_(buffer, field, isd, ied, jsd, jed, nz, is, ie, js, je, ks, ke, pos, &
                               rotation, negate)
-  integer,   value                 :: isd, ied, jsd, jed, nz    !< index bounds of field
+  integer,   intent(in)            :: isd, ied, jsd, jed, nz    !< index bounds of field
   MPP_TYPE_, intent(inout), target :: buffer(*)                 !< message buffer
   MPP_TYPE_, intent(in),    target :: field(isd:ied,jsd:jed,nz) !< field to pack
-  integer,   value                 :: is, ie, js, je, ks, ke    !< index bounds of the part to pack
-  integer,   value                 :: pos                       !< it is packed after buffer(pos)
-  integer,   value                 :: rotation                  !< ZERO, MINUS_NINETY, NINETY or
+  integer,   intent(in)            :: is, ie, js, je, ks, ke    !< index bounds of the part to pack
+  integer,   intent(in)            :: pos                       !< it is packed after buffer(pos)
+  integer,   intent(in)            :: rotation                  !< ZERO, MINUS_NINETY, NINETY or
                                                                 !! ONE_HUNDRED_EIGHTY
-  logical,   value                 :: negate                    !< pack -field rather than field
+  logical,   intent(in)            :: negate                    !< pack -field rather than field
 
   integer :: i, j, k, idx, ni, nj
 
@@ -177,11 +177,11 @@ end subroutine GROUP_PACK_KERNEL_
 
 !> Copy a segment of the message buffer into a field.
 subroutine GROUP_UNPACK_KERNEL_(buffer, field, isd, ied, jsd, jed, nz, is, ie, js, je, ks, ke, pos)
-  integer,   value                 :: isd, ied, jsd, jed, nz    !< index bounds of field
+  integer,   intent(in)            :: isd, ied, jsd, jed, nz    !< index bounds of field
   MPP_TYPE_, intent(in),    target :: buffer(*)                 !< message buffer
   MPP_TYPE_, intent(inout), target :: field(isd:ied,jsd:jed,nz) !< field to unpack into
-  integer,   value                 :: is, ie, js, je, ks, ke    !< index bounds of the part to unpack
-  integer,   value                 :: pos                       !< it is stored after buffer(pos)
+  integer,   intent(in)            :: is, ie, js, je, ks, ke    !< index bounds of the part to unpack
+  integer,   intent(in)            :: pos                       !< it is stored after buffer(pos)
 
   integer :: i, j, k, idx, ni, nj
 
@@ -207,12 +207,12 @@ end subroutine GROUP_UNPACK_KERNEL_
 !> Correct the row of a vector component that lies on the north fold.
 !! The host loops are in the routines that call this, so the kernel exists for the device only.
 subroutine GROUP_FOLD_KERNEL_(correction, field, isd, ied, jsd, jed, nz, i1, i2, j, offset)
-  integer,   value         :: correction                !< one of the GROUP_FOLD_* parameters
-  integer,   value         :: isd, ied, jsd, jed, nz    !< index bounds of field
+  integer,   intent(in)    :: correction                !< one of the GROUP_FOLD_* parameters
+  integer,   intent(in)    :: isd, ied, jsd, jed, nz    !< index bounds of field
   MPP_TYPE_, intent(inout) :: field(isd:ied,jsd:jed,nz) !< component to correct
-  integer,   value         :: i1, i2                    !< points i1:i2 of the row are corrected
-  integer,   value         :: j                         !< the row on the fold
-  integer,   value         :: offset                    !< point i is the mirror image of offset-i
+  integer,   intent(in)    :: i1, i2                    !< points i1:i2 of the row are corrected
+  integer,   intent(in)    :: j                         !< the row on the fold
+  integer,   intent(in)    :: offset                    !< point i is the mirror image of offset-i
 
   integer :: i, k
 
